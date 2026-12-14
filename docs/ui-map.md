@@ -1,0 +1,65 @@
+# HostelMate UI Map & Screen Inventory
+
+Maps every reference screen/panel across the 13 design boards and required supporting flows to its Flutter route, role scope, data dependencies, interactive actions, and verification status.
+
+## Priority & Consistency Rules Applied
+1. Project UI engineering invariants take highest precedence (zero emoji, zero purple/violet hues, zero hardcoded/demo data, runtime QR/barcode generation).
+2. Board 01 anchors mobile brand header, `#00665B` / `#FAFAFA` / `#E6F5F1` palette, Inter typography, buttons, room hero card, and 4-tab bottom navigation (`Home`, `Services`, `Inbox`, `Profile`).
+3. Board 07 anchors staff mobile profiles (`Warden`, `Maintenance`, `Mess Manager`, `Super Admin`).
+4. Board 08 anchors desktop Admin persistent sidebar navigation (`Overview`, `Hostels`, `People`, `Profile`) and responsive narrow-width drawer collapse.
+
+## Board-to-Route Screen Map
+
+| ID | Board | Screen / Panel | Role | Route | Data Dependencies | Primary Actions | Status |
+|---|---|---|---|---|---|---|---|
+| B01-1 | `01-student-home.png` | Welcome | Unauthenticated | `/welcome` | `AppConfig` | Navigate to `/sign-in` | Implemented |
+| B01-2 | `01-student-home.png` | Sign In | Unauthenticated | `/sign-in` | `AuthRepository` | Sign in with email/password, Forgot password, Join with hostel code | Implemented |
+| B01-3 | `01-student-home.png` | Student Home | Student | `/student/home` | `Profile`, `RoomAssignment`, `MealSchedule`, `Notice` | Quick actions (Leave, Repairs, Mess, Laundry), view Today's Meal (`HmCatalogImage` for `catalog:`/inline/preset photos), view notice, open inbox | Implemented |
+| B01-4 | `01-student-home.png` | Student Profile | Student | `/student/profile` | `Profile`, `RoomAssignment`, `Organization` | Upload avatar, open Digital ID (`/student/id`), Personal details, Notifications, Settings dialog, Sign out | Implemented |
+| B02-1 | `02-repairs-leave.png` | Categorized Services | Student | `/student/services` (toggle/view) | `Hostel`, `RoomAssignment` | Launch Residence, Movement, and Community modules | Implemented |
+| B02-2 | `02-repairs-leave.png` | New Repair Request | Student | `/student/repairs/new` | `RoomAssignment`, `StorageRepository` | Select category, enter description, upload real photo, submit work order | Implemented |
+| B02-3 | `02-repairs-leave.png` | Repair Detail & Timeline | Student | `/student/repairs/:id` | `RepairRequest`, `RepairStatusHistory` | Track status steps, contact assigned staff, rate/reopen resolved work | Implemented |
+| B02-4 | `02-repairs-leave.png` | Apply for Leave | Student | `/student/leave/new` | `LeaveRepository`, `Profile` | Pick date range, select reason, destination, emergency phone, submit | Implemented |
+| B03-1 | `03-mess-id.png` | Mess Menu & Booking | Student | `/student/mess` | `MealSchedule` (`imageUrl`, `itemPhotos`), `MealBooking` | Switch date, filter meal type (`All/Breakfast/Lunch/Dinner`), view meal & per-dish photos (`HmCatalogImage`), book/cancel before cutoff, open feedback | Implemented |
+| B03-2 | `03-mess-id.png` | Meal Feedback | Student | `/student/mess/feedback` | `MealSchedule`, `MealFeedback` | View `160px` meal photo banner & hostel/date subtitle, pick today's meal if opened directly, rate 1-5 stars, select attribute tags, enter comments, submit | Implemented |
+| B03-3 | `03-mess-id.png` | Approved Gate Pass | Student | `/student/gate-pass` | `GatePass`, `LeaveRequest` | View status, render runtime non-PII QR token, refresh or cancel pass | Implemented |
+| B03-4 | `03-mess-id.png` | Digital Student ID | Student | `/student/id` | `Profile`, `Organization`, `RoomAssignment` | View verified ID details, runtime Code-128 barcode, open Emergency Contact | Implemented |
+| B04-1 | `04-student-services.png` | Student Services Grid | Student | `/student/services` | `HostelSettings` | 3x3 shortcut grid + View All Services categorized sheet | Implemented |
+| B04-2 | `04-student-services.png` | Laundry Tracking | Student | `/student/laundry` | `LaundryOrder` (`itemsBreakdown`, `photoUrl`) | View active order timeline, place pickup via `_LaundryPickupSheet` (8 `HmCatalogAssets.clothingItems` with `- / qty / +` steppers, auto count, pickup window, optional compressed bag photo), open `Order Details` modal (`_LaundryOrderDetailsSheet`) | Implemented |
+| B04-3 | `04-student-services.png` | Inbox (Mobile) | All mobile roles | `/inbox` | `Notice`, `NotificationItem` (Realtime) | Filter All/Notices/Updates, mark read, open item detail | Implemented |
+| B04-4 | `04-student-services.png` | Visitor Registration | Student | `/student/visitors` | `VisitorRecord` | Register visitor name, relation, date, time, purpose; view status | Implemented |
+| B05-1 | `05-community.png` | Student Community | Student | `/student/community` | `CommunityPost`, `CommunityPoll`, `Group`, `Event` | Browse/filter Posts, Groups, Events, Polls; vote; create post | Implemented |
+| B05-2 | `05-community.png` | Campus Marketplace | Student | `/student/marketplace` | `MarketplaceListing`, `marketplace_bookmarks`, `ImageCompressionService` | Search/filter category, toggle persisted bookmark, create listing with real photo | Implemented |
+| B05-3 | `05-community.png` | Lost & Found | Student | `/student/lost-found` | `LostFoundItem`, `ImageCompressionService` | Toggle Lost/Found, report item with photo, mark item resolved (`resolveLostFoundItem`) | Implemented |
+| B05-4 | `05-community.png` | Shared Expenses | Student | `/student/expenses` | `SharedExpense`, `ExpenseSplit`, `Settlement` | Split new expense among roommates, record settlements (`recordSettlement`) | Implemented |
+| B06-1 | `06-kitchen.png` | Kitchen Overview (Mobile) | Mess Manager | `/mess/overview` | `MealSchedule`, `MealBooking`, `Forecast`, `WasteLog` | `#00665B` Kitchen Overview hero banner, quick tiles (`Menu`, `Stock`, `Waste`), confirmed bookings & ML forecast gate, Diner Check-In, Record Waste, `View waste history` dialog | Implemented |
+| B06-2 | `06-kitchen.png` | Edit Menu (Mobile) | Mess Manager | `/mess/menu` | `MealSchedule` (`imageUrl`, `itemPhotos`, `bookingCutoffAt`) | Auto-hydrate existing schedule, pick meal/date, select preset `HmCatalogAssets.foodPresets` or upload compressed meal/dish photos, edit/delete/add items, set timings & booking cutoff, preview & publish | Implemented |
+| B06-3 | `06-kitchen.png` | Stock List (Mobile) | Mess Manager | `/mess/stock` | `StockItem`, `StockMovement` | Search & filter (`All`, `Grains`, `Dairy`, `Vegetables`, `Oils & Spices`, `Other`), inspect low-stock highlights, tap row or `Update Stock` to adjust via `itemId` | Implemented |
+| B06-4 | `06-kitchen.png` | Manager Profile (Mobile) | Mess Manager | `/mess/profile` | `Profile`, `Shift` | Upload avatar, view shift, edit `Personal details`, open `Notifications` & `Settings`, sign out | Implemented |
+| B07-1..4 | `07-staff-profiles.png` | Staff Mobile Profiles | Warden / Maintenance / Mess / Admin | `/*/profile` | `Profile`, `HostelMetrics`, `Shift` | Task shortcuts, live duty details, settings, sign out | Implemented |
+| B08-1 | `08-admin.png` | Campus Overview (Desktop) | Super Admin | `/admin/overview` | `Organization`, `Hostel`, `Room`, `PendingApprovals` | View hostel occupancy bars, open pending approval queues | Implemented |
+| B08-2 | `08-admin.png` | Room Allocation (Desktop) | Super Admin | `/admin/hostels` | `Hostel`, `Room`, `Bed`, `RoomAssignment`, `Membership` | Switch hostel, inspect floor grid, select room, assign/unassign resident | Implemented |
+| B08-3 | `08-admin.png` | Team Permissions (Desktop) | Super Admin | `/admin/people` | `Membership`, `StaffInvite`, `RolePermission` | Invite staff, manage roles & hostel scopes | Implemented |
+| B08-4 | `08-admin.png` | Admin Profile (Desktop) | Super Admin | `/admin/profile` | `Profile`, `Organization`, `AuditEvent` | Manage organization settings, inspect audit log, sign out | Implemented |
+| B09-1..4 | `09-warden.png` | Warden Dashboard (Desktop/Web) | Warden | `/warden/home`, `/warden/students`, `/warden/requests`, `/warden/profile` | `Hostel`, `Attendance`, `LeaveRequest`, `RepairRequest`, `LaundryOrder`, `Alert` | Review/approve/decline leave with reason, assign repairs, advance hostel laundry orders, verify QR gate pass, publish notices, view alerts, attendance | Implemented |
+| B10-1..4 | `10-maintenance.png` | Maintenance Dashboard (Desktop/Web) | Maintenance Staff | `/maintenance/home`, `/maintenance/jobs`, `/maintenance/history`, `/maintenance/profile` | `RepairRequest`, `ImageCompressionService` | View shift KPIs & assigned jobs, start work, upload before/after photos, mark resolved with notes & materials | Implemented |
+| B11-1..4 | `11-mess-web.png` | Mess Manager Dashboard (Desktop/Web) | Mess Manager | `/mess/overview`, `/mess/menu`, `/mess/stock`, `/mess/profile` | `MealSchedule`, `MealBooking`, `ForecastService`, `StockItem`, `WasteLog` | View Y-axis labeled demand chart (only when `>= 14` real history days exist), log & review waste history, edit/publish menu with dish/meal photos & live preview, manage stock | Implemented |
+| B12-1..4 | `12-services-web.png` | Student Services Bento (Desktop/Web) | Student | `/student/services-hub` | `LaundryOrder`, `FeeRecord`, `FeeReceipt`, `NotificationItem`, `VisitorRecord` | Track laundry timeline with `itemsBreakdown`/`Order Details`, download real Unicode PDF fee receipts, read notices/updates, register visitors with `Clear` & `Request Approval` | Implemented |
+| B13-1..4 | `13-community-web.png` | Student Community & Emergency (Desktop/Web) | Student | `/student/community-hub` | `MarketplaceListing`, `LostFoundItem`, `SharedExpense`, `EmergencyContact`, `EmergencyAlert` | Sell/list items with photo thumbnails, report lost/found, split expenses, call authorized contacts, 3s Hold-to-Alert with submission/ack states | Implemented |
+
+## Supporting Flows (Required by Stage 1 Item 7)
+| ID | Screen | Role | Route | Data Dependencies | Actions | Status |
+|---|---|---|---|---|---|---|
+| SUP-1 | Hostel Code Onboarding | Authenticated / New Student | `/onboarding/hostel-code` | `InviteCode`, `Organization` | Enter expiring hostel/invite code, submit residency request | Implemented |
+| SUP-2 | Pending Approval | Pending Member | `/onboarding/pending` | `Membership` | View status, refresh approval status, sign out | Implemented |
+| SUP-3 | Email Verification | Unverified User | `/auth/verify-email` | `AuthRepository` | Resend verification email, check verification status | Implemented |
+| SUP-4 | Password Recovery | Unauthenticated | `/auth/forgot-password` | `AuthRepository` | Request password reset email with safe redirect | Implemented |
+| SUP-5 | First Organization Setup | Bootstrapped Super Admin | `/onboarding/setup-organization` | `Organization`, `Hostel` | Create first organization, hostel, blocks, rooms, beds, emergency contacts | Implemented |
+| SUP-6 | Room Details | Student | `/student/room` | `Room`, `Bed`, `RoomAssignment`, `Roommate` | View room specs, bed assignment, authorized roommates | Implemented |
+| SUP-7 | Error / Offline / Empty States | All | Inline / `/unavailable` | `Connectivity`, `RepoState` | Distinguish loading, empty, zero, offline, unavailable, error + retry | Implemented |
+| SUP-8 | Auth Callback & Password Reset | All | `/auth/callback`, `/auth/reset-password` | `AuthRepository` | Parse email verification / recovery redirect tokens, set new password | Implemented |
+
+## Recorded Deviations & Adaptations
+1. **Board 02 Screen 1 vs Board 01/04 Bottom Navigation**: Board 02's first frame displays `Home / Requests / Movement / Profile`, whereas Board 01, Board 03, Board 04, Board 05, Board 06, and Board 07 (and Stage 1 Rule 3) standardize mobile root tabs as `Home / Services / Inbox / Profile`. Following Stage 1 Priority Rule 3, all mobile root tabs strictly use `Home`, `Services`, `Inbox`, `Profile`, while Board 02's categorized Residence/Movement/Community layout is preserved inside `Services` (`View All Services` / categorized mode).
+2. **Board 03 Bottom Navigation**: Board 03 shows `Home / Mess / Gate Pass / ID` as shortcuts in the standalone board; per Stage 1 Rule 3 ("Gate pass, ID and Mess are accessible from Services or dashboard shortcuts"), Mess, Gate Pass, and Digital ID open as clean sub-routes accessible from Home quick actions, Services grid, and Profile (`View digital ID`), keeping the root 4-tab bar consistent.
+3. **Zero Emoji & Zero Sample Photos**: Board 11 inventory table food emojis are replaced with original outline SVGs (`grain`, `dairy`, `produce`, `oil`). Laundry clothing items (8 PNGs) and Mess meals/dishes (9 PNGs) use original procedural PNG illustrations (`HmCatalogAssets`, `catalog:<key>`) paired with real user/staff compressed photo uploads (`ImageCompressionService`, `data:image/jpeg;base64,...`). Board 01/02/03/05/06/07/08/09/10/11 sample people photos, stock product images, and `DEMO` QR/barcodes are replaced with neutral silhouettes/initials, upload prompts, and runtime-generated QR/Code-128 widgets from real database tokens.

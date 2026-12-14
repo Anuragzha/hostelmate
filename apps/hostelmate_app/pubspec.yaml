@@ -1,0 +1,40 @@
+name: hostelmate_app
+description: HostelMate campus residence, mess, services, and staff operations application.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_web_plugins:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  flutter_secure_storage: ^9.2.4
+  flutter_svg: ^2.2.4
+  go_router: ^14.8.1
+  hostelmate_design_system:
+    path: ../../packages/hostelmate_design_system
+  http: ^1.3.0
+  image_picker: ^1.1.2
+  intl: ^0.20.2
+  pdf: ^3.11.3
+  printing: ^5.14.3
+  url_launcher: ^6.3.1
+  firebase_core: ^5.2.0
+  firebase_auth: ^7.1.0
+  cloud_firestore: ^7.2.0
+  firebase_messaging: ^17.1.0
+  flutter_local_notifications: ^21.0.0
+  image: ">=4.5.0 <4.8.0"
+  crypto: ^3.0.8
+  web: ^1.1.1
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true

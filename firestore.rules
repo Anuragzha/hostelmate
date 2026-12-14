@@ -1,0 +1,687 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userExists() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Defensive check with .get('isSuspended', false) so missing fields on
+    // manually created console docs never raise CEL undefined-property errors.
+    function isActiveAccount() {
+      return isSignedIn() &&
+        (!userExists() ||
+          (!userData().get('isSuspended', false) &&
+           userData().get('accountStatus', 'active') != 'suspended'));
+    }
+
+    function hasMembership() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/memberships/$(request.auth.uid));
+    }
+
+    function membershipData() {
+      return get(/databases/$(database)/documents/memberships/$(request.auth.uid)).data;
+    }
+
+    function isActiveMember(orgId) {
+      return isActiveAccount() &&
+        hasMembership() &&
+        membershipData().get('organization_id', '') == orgId &&
+        membershipData().get('status', '') == 'active';
+    }
+
+    function isActiveHostelMember(hostelId) {
+      return isActiveAccount() &&
+        hasMembership() &&
+        hostelId is string && hostelId != '' &&
+        membershipData().get('status', '') == 'active' &&
+        (membershipData().get('hostel_id', '') == hostelId ||
+         (myRole() == 'super_admin' &&
+          get(/databases/$(database)/documents/hostels/$(hostelId)).data.organization_id ==
+            membershipData().organization_id));
+    }
+
+    function myRole() {
+      return membershipData().get('role', 'student');
+    }
+
+    function isSuperAdmin(orgId) {
+      return isActiveMember(orgId) &&
+        (myRole() == 'super_admin' ||
+         request.auth.token.get('role', '') == 'super_admin' ||
+         request.auth.token.get('admin', false) == true);
+    }
+
+    function isBootstrapAuthorized() {
+      return isActiveAccount() && !hasMembership() &&
+        request.auth.token.get('email_verified', false) == true &&
+        ((userExists() && userData().get('bootstrap_authorized', false) == true) ||
+         request.auth.token.get('role', '') == 'super_admin' ||
+         request.auth.token.get('admin', false) == true);
+    }
+
+    function isHostelStaff(hostelId, allowedRoles) {
+      return isActiveHostelMember(hostelId) &&
+        (myRole() in allowedRoles || myRole() == 'super_admin');
+    }
+
+    function isOrgStaff(orgId, allowedRoles) {
+      return isActiveMember(orgId) &&
+        (myRole() in allowedRoles || myRole() == 'super_admin');
+    }
+
+    function validInlineImage(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == null ||
+        (request.resource.data[field] is string &&
+         request.resource.data[field].size() <= 240000 &&
+         request.resource.data[field].matches('data:image/jpeg;base64,[A-Za-z0-9+/]+=*'));
+    }
+
+    function validCatalogOrInlineImage(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] == null ||
+        (request.resource.data[field] is string &&
+         ((request.resource.data[field].size() <= 120 &&
+           request.resource.data[field].matches('catalog:[a-z0-9_]+')) ||
+          (request.resource.data[field].size() <= 240000 &&
+           request.resource.data[field].matches('data:image/jpeg;base64,[A-Za-z0-9+/]+=*'))));
+    }
+
+    function validItemPhotosMap() {
+      return !('item_photos' in request.resource.data) ||
+        request.resource.data.item_photos == null ||
+        (request.resource.data.item_photos is map &&
+         request.resource.data.item_photos.size() <= 30);
+    }
+
+    function memberAt(uid) {
+      return get(/databases/$(database)/documents/memberships/$(uid)).data;
+    }
+
+    function adminForUser(uid) {
+      return exists(/databases/$(database)/documents/memberships/$(uid)) &&
+        isSuperAdmin(memberAt(uid).organization_id);
+    }
+
+    function tokenIsCurrent(data) {
+      return data.get('expires_at', null) is timestamp && request.time < data.expires_at;
+    }
+
+    function validHostelInvite(code, proposed) {
+      let invite = get(/databases/$(database)/documents/hostel_invite_codes/$(code)).data;
+      return tokenIsCurrent(invite) && invite.get('revoked', false) == false &&
+        proposed.organization_id == invite.organization_id && proposed.hostel_id == invite.hostel_id;
+    }
+
+    function validStaffInvite(id, proposed) {
+      let path = /databases/$(database)/documents/staff_invites/$(id);
+      let invite = get(path).data;
+      return tokenIsCurrent(invite) && invite.get('status', '') == 'pending' &&
+        invite.email == request.auth.token.email && proposed.role == invite.role &&
+        proposed.organization_id == invite.organization_id &&
+        proposed.get('hostel_id', null) == invite.get('hostel_id', null) &&
+        getAfter(path).data.accepted_by == request.auth.uid &&
+        getAfter(path).data.status == 'accepted';
+    }
+
+    function ownMealBooking() {
+      let oldIds = resource.data.get('booked_user_ids', []);
+      let newIds = request.resource.data.booked_user_ids;
+      return resource.data.get('booking_cutoff_at', null) is timestamp &&
+        request.time < resource.data.booking_cutoff_at &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['booked_user_ids', 'confirmed_bookings_count']) &&
+        newIds is list && newIds.size() == newIds.toSet().size() &&
+        request.resource.data.confirmed_bookings_count == newIds.size() &&
+        newIds.toSet().difference(oldIds.toSet()).hasOnly([request.auth.uid]) &&
+        oldIds.toSet().difference(newIds.toSet()).hasOnly([request.auth.uid]);
+    }
+
+    function leaveChange(leaveId) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let oldStatus = resource.data.status;
+      let next = request.resource.data;
+      let pass = getAfter(/databases/$(database)/documents/gate_passes/$(next.get('used_gate_pass_id', leaveId))).data;
+      return (oldStatus == 'pending' && next.status in ['approved', 'declined'] &&
+          affected.hasOnly(['status', 'decision_reason', 'decided_by', 'decided_at', 'gate_pass_id']) &&
+          next.decided_by == request.auth.uid && next.decided_at == request.time &&
+          (next.status == 'declined' ||
+           (next.gate_pass_id == leaveId &&
+            getAfter(/databases/$(database)/documents/gate_passes/$(leaveId)).data.status == 'active'))) ||
+        (oldStatus == 'approved' && resource.data.get('used_gate_pass_id', null) == null &&
+          affected.hasOnly(['used_gate_pass_id']) && pass.status == 'used' &&
+          pass.leave_request_id == leaveId && pass.scanned_at == request.time);
+    }
+
+    function newGatePass(passId) {
+      let next = request.resource.data;
+      let leave = getAfter(/databases/$(database)/documents/leave_requests/$(passId)).data;
+      return next.status == 'active' && next.leave_request_id == passId &&
+        leave.status == 'approved' && leave.gate_pass_id == passId &&
+        leave.student_id == next.student_id && leave.hostel_id == next.hostel_id &&
+        next.valid_from == leave.start_date && next.valid_until == leave.end_date &&
+        next.expires_at == next.valid_until + duration.value(1, 'd');
+    }
+
+    function gatePassChange(passId) {
+      let next = request.resource.data;
+      let changes = next.diff(resource.data).affectedKeys();
+      let leave = getAfter(/databases/$(database)/documents/leave_requests/$(resource.data.leave_request_id)).data;
+      let expires = resource.data.get('expires_at', resource.data.valid_until + duration.value(1, 'd'));
+      return resource.data.status == 'active' && (
+        (changes.hasOnly(['status']) && next.status == 'revoked') ||
+        (changes.hasOnly(['status']) && next.status == 'expired' && expires <= request.time) ||
+        (changes.hasOnly(['status', 'scanned_at', 'scanned_by']) && next.status == 'used' &&
+          request.time >= resource.data.valid_from && request.time < expires &&
+          next.scanned_at == request.time && next.scanned_by == request.auth.uid &&
+          leave.status == 'approved' && leave.used_gate_pass_id == passId &&
+          leave.get('gate_pass_id', passId) == passId)
+      );
+    }
+
+    function assignedMaintenance(data) {
+      return isActiveHostelMember(data.hostel_id) && myRole() == 'maintenance' &&
+        data.get('assigned_to_id', '') == request.auth.uid;
+    }
+
+    function canReadRepair(data) {
+      return isActiveAccount() &&
+        ((data.requester_id == request.auth.uid && isActiveHostelMember(data.hostel_id)) ||
+          isHostelStaff(data.hostel_id, ['warden']) ||
+          assignedMaintenance(data));
+    }
+
+    // -------------------------------------------------------------------------
+    // Users & FCM Push Tokens
+    // -------------------------------------------------------------------------
+    match /users/{uid} {
+      allow get: if isSignedIn() && (request.auth.uid == uid || adminForUser(uid));
+      allow list: if false;
+      allow create: if validInlineImage('avatar_url') &&
+        ((isSignedIn() &&
+          request.auth.uid == uid &&
+          request.resource.data.get('role', 'student') == 'student' &&
+          request.resource.data.get('isSuspended', false) == false &&
+          request.resource.data.get('bootstrap_authorized', false) == false) ||
+         (isActiveAccount() &&
+          hasMembership() &&
+          membershipData().get('status', '') == 'active' &&
+          myRole() == 'super_admin' &&
+          request.resource.data.get('bootstrap_authorized', false) == false &&
+          request.resource.data.get('isSuspended', false) == false &&
+           getAfter(/databases/$(database)/documents/memberships/$(uid)).data.organization_id ==
+             membershipData().organization_id &&
+           request.resource.data.get('created_by', '') == request.auth.uid &&
+          request.resource.data.get('role', 'student') in ['student', 'warden', 'maintenance', 'mess_manager']));
+      allow update: if isActiveAccount() &&
+        validInlineImage('avatar_url') &&
+        ((request.auth.uid == uid &&
+          !request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['isSuspended', 'accountStatus']) &&
+          // Privilege escalation only permitted if claiming a valid unused bootstrap token in the same transaction.
+          ((request.resource.data.get('role', resource.data.get('role', 'student')) == resource.data.get('role', 'student') &&
+            request.resource.data.get('bootstrap_authorized', false) == resource.data.get('bootstrap_authorized', false)) ||
+           (request.resource.data.get('bootstrap_authorized', false) == true &&
+            request.resource.data.get('role', '') == 'super_admin' &&
+            request.resource.data.get('bootstrap_token_hash', '') is string &&
+            exists(/databases/$(database)/documents/bootstrap_tokens/$(request.resource.data.get('bootstrap_token_hash', ''))) &&
+             request.auth.token.get('email_verified', false) == true &&
+            get(/databases/$(database)/documents/bootstrap_tokens/$(request.resource.data.get('bootstrap_token_hash', ''))).data.get('used_at', null) == null &&
+            (get(/databases/$(database)/documents/bootstrap_tokens/$(request.resource.data.get('bootstrap_token_hash', ''))).data.get('authorized_email', '') == '' ||
+             get(/databases/$(database)/documents/bootstrap_tokens/$(request.resource.data.get('bootstrap_token_hash', ''))).data.get('authorized_email', '') == request.auth.token.email) &&
+            getAfter(/databases/$(database)/documents/bootstrap_tokens/$(request.resource.data.get('bootstrap_token_hash', ''))).data.get('used_by', '') == request.auth.uid))) ||
+          adminForUser(uid));
+      allow delete: if false;
+
+      match /fcm_tokens/{tokenId} {
+        allow read, write: if isSignedIn() && request.auth.uid == uid;
+      }
+
+      match /marketplace_bookmarks/{listingId} {
+        allow read, write: if isActiveAccount() && request.auth.uid == uid;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // One-Time Super Admin Bootstrap Tokens (never listable)
+    // -------------------------------------------------------------------------
+    match /bootstrap_tokens/{tokenHash} {
+      allow get: if isActiveAccount() &&
+        (resource.data.get('authorized_email', '') == '' ||
+         resource.data.get('authorized_email', '') == request.auth.token.email);
+      allow list, create, delete: if false;
+      allow update: if isActiveAccount() &&
+        request.auth.token.get('email_verified', false) == true &&
+        tokenIsCurrent(resource.data) &&
+        (resource.data.get('authorized_email', '') == '' ||
+         resource.data.get('authorized_email', '') == request.auth.token.email) &&
+        resource.data.get('used_at', null) == null &&
+        request.resource.data.get('used_at', null) == request.time &&
+        request.resource.data.get('used_by', '') == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used_at', 'used_by']);
+    }
+
+    // -------------------------------------------------------------------------
+    // Organizations, Hostels, Blocks, Rooms
+    // -------------------------------------------------------------------------
+    match /organizations/{orgId} {
+      allow read: if isActiveMember(orgId) || isBootstrapAuthorized();
+      allow create: if isBootstrapAuthorized() &&
+        request.resource.data.get('created_by', '') == request.auth.uid;
+      allow update: if isSuperAdmin(orgId);
+      allow delete: if false;
+    }
+
+    match /hostels/{hostelId} {
+      allow read: if isActiveAccount() &&
+        (isActiveMember(resource.data.get('organization_id', '')) || isBootstrapAuthorized());
+      allow create: if isActiveAccount() &&
+        (isBootstrapAuthorized() ||
+         isSuperAdmin(request.resource.data.get('organization_id', '')));
+      allow update: if isSuperAdmin(resource.data.get('organization_id', ''));
+      allow delete: if false;
+    }
+
+    match /hostel_blocks/{blockId} {
+      allow read: if isActiveMember(resource.data.get('organization_id', '')) ||
+        isActiveHostelMember(resource.data.get('hostel_id', '')) ||
+        isBootstrapAuthorized();
+      allow create: if isActiveAccount() &&
+        (isBootstrapAuthorized() ||
+         isSuperAdmin(request.resource.data.get('organization_id', '')));
+      allow update: if isSuperAdmin(resource.data.get('organization_id', ''));
+      allow delete: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow read: if isActiveMember(resource.data.get('organization_id', '')) ||
+        isActiveHostelMember(resource.data.get('hostel_id', '')) ||
+        isBootstrapAuthorized();
+      allow create: if isActiveAccount() &&
+        (isBootstrapAuthorized() ||
+         isSuperAdmin(request.resource.data.get('organization_id', '')));
+      allow update: if isSuperAdmin(resource.data.organization_id) &&
+        request.resource.data.organization_id == resource.data.organization_id &&
+        request.resource.data.hostel_id == resource.data.hostel_id;
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Memberships & Invites
+    // -------------------------------------------------------------------------
+    match /memberships/{memberId} {
+      allow get: if isActiveAccount() &&
+        (request.auth.uid == memberId ||
+         resource.data.get('user_id', '') == request.auth.uid ||
+         isOrgStaff(resource.data.get('organization_id', ''), ['warden', 'super_admin', 'maintenance', 'mess_manager']));
+      allow list: if isActiveAccount() &&
+        hasMembership() &&
+        ((myRole() in ['warden', 'super_admin'] &&
+          resource.data.get('organization_id', '') == membershipData().get('organization_id', '')) ||
+         (myRole() == 'warden' &&
+          resource.data.get('hostel_id', '') == membershipData().get('hostel_id', '')) ||
+         (isActiveMember(resource.data.get('organization_id', '')) &&
+          resource.data.get('status', '') == 'active' &&
+          resource.data.get('role', '') in ['warden', 'super_admin']));
+      allow create: if isActiveAccount() && (
+        // Bootstrap Super Admin self-membership
+        (memberId == request.auth.uid &&
+         isBootstrapAuthorized() &&
+         request.resource.data.get('user_id', '') == request.auth.uid &&
+          request.resource.data.get('role', '') == 'super_admin' &&
+          request.resource.data.get('status', '') == 'active' &&
+          getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organization_id)).data.created_by
+            == request.auth.uid &&
+          !exists(/databases/$(database)/documents/organizations/$(request.resource.data.organization_id))) ||
+        // Student joining via valid hostel invite code (always starts pending + student)
+        (memberId == request.auth.uid &&
+         request.resource.data.get('user_id', '') == request.auth.uid &&
+         request.resource.data.get('role', '') == 'student' &&
+         request.resource.data.get('status', '') == 'pending' &&
+         request.resource.data.get('admin_provisioned', false) == false &&
+         request.resource.data.get('invite_code', '') is string &&
+          request.auth.token.get('email_verified', false) == true &&
+          !request.resource.data.keys().hasAny(['room_id', 'bed_label']) &&
+          validHostelInvite(request.resource.data.invite_code, request.resource.data)) ||
+        // Invited staff claiming matching staff_invite doc
+        (memberId == request.auth.uid &&
+         request.resource.data.get('user_id', '') == request.auth.uid &&
+         request.resource.data.get('admin_provisioned', false) == false &&
+         request.resource.data.get('staff_invite_id', '') is string &&
+          request.auth.token.get('email_verified', false) == true &&
+          validStaffInvite(request.resource.data.staff_invite_id, request.resource.data) &&
+         request.resource.data.get('status', '') == 'active') ||
+        // Active Super Admin directly provisioning a member in their organization
+        (memberId == request.resource.data.get('user_id', '') &&
+         isSuperAdmin(request.resource.data.get('organization_id', '')) &&
+         request.resource.data.get('role', '') in ['student', 'warden', 'maintenance', 'mess_manager'] &&
+         request.resource.data.get('status', 'active') in ['active', 'pending'])
+      );
+      allow update: if isActiveAccount() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['organization_id', 'user_id']) &&
+        (isSuperAdmin(resource.data.get('organization_id', '')) ||
+         (isHostelStaff(resource.data.get('hostel_id', ''), ['warden']) &&
+          resource.data.get('role', '') == 'student' &&
+          resource.data.get('status', '') == 'pending' &&
+          request.resource.data.get('status', '') in ['active', 'revoked'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])));
+      allow delete: if false;
+    }
+
+    match /hostel_invite_codes/{code} {
+      allow get: if isActiveAccount();
+      allow list: if false;
+      allow create, update: if isActiveAccount() &&
+        isOrgStaff(request.resource.data.get('organization_id', ''), ['warden', 'super_admin']);
+      allow delete: if false;
+    }
+
+    match /staff_invites/{inviteId} {
+      allow get: if isActiveAccount() &&
+        (resource.data.get('email', '') == request.auth.token.email ||
+         isSuperAdmin(resource.data.get('organization_id', '')));
+      allow list: if isActiveAccount() &&
+        (resource.data.get('email', '') == request.auth.token.email ||
+         (hasMembership() &&
+          myRole() == 'super_admin' &&
+          resource.data.get('organization_id', '') == membershipData().get('organization_id', '')));
+      allow create: if isSuperAdmin(request.resource.data.get('organization_id', ''));
+      allow update: if isActiveAccount() &&
+        (isSuperAdmin(resource.data.get('organization_id', '')) ||
+          (resource.data.get('email', '') == request.auth.token.email &&
+           resource.data.get('status', '') == 'pending' && tokenIsCurrent(resource.data) &&
+           request.resource.data.get('status', '') == 'accepted' &&
+           request.resource.data.get('accepted_by', '') == request.auth.uid &&
+           request.resource.data.get('accepted_at', null) == request.time &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'accepted_at', 'accepted_by'])));
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Repairs & Append-Only Status History
+    // -------------------------------------------------------------------------
+    match /repair_requests/{repairId} {
+      allow read: if canReadRepair(resource.data);
+      allow create: if isActiveHostelMember(request.resource.data.get('hostel_id', '')) &&
+        myRole() == 'student' && request.resource.data.room_id == membershipData().room_id &&
+        request.resource.data.status == 'open' &&
+        request.resource.data.get('requester_id', '') == request.auth.uid &&
+        validInlineImage('before_photo_url');
+      allow update: if isActiveAccount() &&
+        validInlineImage('after_photo_url') &&
+        !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['hostel_id', 'requester_id', 'room_id', 'before_photo_url']) &&
+        (isHostelStaff(resource.data.hostel_id, ['warden']) ||
+         (assignedMaintenance(resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'resolution_notes', 'materials_used', 'after_photo_url']) &&
+          ((resource.data.status == 'assigned' && request.resource.data.status == 'in_progress') ||
+           (resource.data.status == 'in_progress' && request.resource.data.status == 'resolved'))) ||
+         (isActiveHostelMember(resource.data.hostel_id) && myRole() == 'student' &&
+          resource.data.requester_id == request.auth.uid && resource.data.status == 'resolved' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['student_rating', 'status']) &&
+          request.resource.data.get('student_rating', 0) in [1, 2, 3, 4, 5] &&
+          request.resource.data.status in ['resolved', 'reopened']));
+      allow delete: if false;
+
+      match /history/{eventId} {
+        allow read: if canReadRepair(get(/databases/$(database)/documents/repair_requests/$(repairId)).data);
+        allow create: if canReadRepair(getAfter(/databases/$(database)/documents/repair_requests/$(repairId)).data) &&
+          request.resource.data.created_at == request.time &&
+          request.resource.data.status ==
+            getAfter(/databases/$(database)/documents/repair_requests/$(repairId)).data.status;
+        allow update, delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Leave Requests, Gate Passes, Visitors, Attendance
+    // -------------------------------------------------------------------------
+    match /leave_requests/{leaveId} {
+      allow read: if isActiveAccount() &&
+        (resource.data.get('student_id', '') == request.auth.uid ||
+         isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']));
+      allow create: if isActiveHostelMember(request.resource.data.get('hostel_id', '')) &&
+        request.resource.data.get('student_id', '') == request.auth.uid &&
+        request.resource.data.get('status', 'pending') == 'pending';
+      allow update: if isActiveAccount() &&
+        ((isHostelStaff(resource.data.get('hostel_id', ''), ['warden']) && leaveChange(leaveId)) ||
+         (resource.data.get('student_id', '') == request.auth.uid &&
+          resource.data.status in ['pending', 'approved'] &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          request.resource.data.get('status', '') == 'cancelled'));
+      allow delete: if false;
+    }
+
+    match /gate_passes/{passId} {
+      allow read: if isActiveAccount() &&
+        (resource.data.get('student_id', '') == request.auth.uid ||
+         isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']));
+      allow create: if isHostelStaff(request.resource.data.hostel_id, ['warden']) && newGatePass(passId);
+      allow update: if (isHostelStaff(resource.data.hostel_id, ['warden']) && gatePassChange(passId)) ||
+        (isActiveAccount() && resource.data.student_id == request.auth.uid &&
+          resource.data.status == 'active' && request.resource.data.status == 'revoked' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          getAfter(/databases/$(database)/documents/leave_requests/$(resource.data.leave_request_id)).data.status
+            == 'cancelled');
+      allow delete: if false;
+    }
+
+    match /visitor_records/{visitorId} {
+      allow read: if isActiveAccount() &&
+        (resource.data.get('student_id', '') == request.auth.uid ||
+         isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']));
+      allow create: if isActiveHostelMember(request.resource.data.get('hostel_id', '')) &&
+        request.resource.data.get('student_id', '') == request.auth.uid;
+      allow update: if isActiveAccount() &&
+        isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']);
+      allow delete: if false;
+    }
+
+    match /attendance_records/{recordId} {
+      allow read: if isActiveHostelMember(resource.data.get('hostel_id', ''));
+      allow create, update: if isActiveAccount() &&
+        isHostelStaff(request.resource.data.get('hostel_id', ''), ['warden', 'super_admin']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Mess Schedules, Bookings, Feedback, Stock, Waste
+    // -------------------------------------------------------------------------
+    match /meal_schedules/{scheduleId} {
+      allow read: if isActiveHostelMember(resource.data.get('hostel_id', ''));
+      allow create: if isActiveAccount() &&
+        isHostelStaff(request.resource.data.get('hostel_id', ''), ['mess_manager', 'super_admin']) &&
+        validCatalogOrInlineImage('image_url') &&
+        validCatalogOrInlineImage('meal_photo_url') &&
+        validItemPhotosMap();
+      allow update: if isActiveHostelMember(resource.data.get('hostel_id', '')) &&
+        ((isHostelStaff(resource.data.get('hostel_id', ''), ['mess_manager', 'super_admin']) &&
+          validCatalogOrInlineImage('image_url') &&
+          validCatalogOrInlineImage('meal_photo_url') &&
+          validItemPhotosMap()) ||
+         (myRole() == 'student' && ownMealBooking())) &&
+        request.resource.data.hostel_id == resource.data.hostel_id;
+      allow delete: if false;
+    }
+
+    match /meal_feedback/{feedbackId} {
+      allow read: if isActiveHostelMember(resource.data.get('hostel_id', ''));
+      allow create: if isActiveAccount() &&
+        request.resource.data.get('user_id', '') == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /stock_items/{itemId} {
+      allow read: if isActiveHostelMember(resource.data.get('hostel_id', ''));
+      allow create, update: if isActiveAccount() &&
+        isHostelStaff(request.resource.data.get('hostel_id', ''), ['mess_manager', 'super_admin']);
+      allow delete: if false;
+    }
+
+    match /waste_logs/{logId} {
+      allow read: if isActiveHostelMember(resource.data.get('hostel_id', ''));
+      allow create: if isActiveAccount() &&
+        isHostelStaff(request.resource.data.get('hostel_id', ''), ['mess_manager', 'super_admin']);
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Services, Fees, Notices, Notifications (3-Layer Push Inbox)
+    // -------------------------------------------------------------------------
+    match /laundry_orders/{orderId} {
+      allow read: if isActiveAccount() &&
+        (resource.data.get('student_id', '') == request.auth.uid ||
+         isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']));
+      allow create: if isActiveHostelMember(request.resource.data.get('hostel_id', '')) &&
+        request.resource.data.get('student_id', '') == request.auth.uid &&
+        validInlineImage('photo_url');
+      allow update: if isActiveAccount() &&
+        isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']) &&
+        validInlineImage('photo_url');
+      allow delete: if false;
+    }
+
+    match /fee_records/{feeId} {
+      allow read: if isActiveAccount() &&
+        (resource.data.get('student_id', '') == request.auth.uid ||
+         isSuperAdmin(resource.data.get('organization_id', '')));
+      allow create, update: if isSuperAdmin(request.resource.data.get('organization_id', ''));
+      allow delete: if false;
+    }
+
+    match /fee_receipts/{receiptId} {
+      allow read: if isActiveAccount() &&
+        (resource.data.get('student_id', '') == request.auth.uid ||
+         isSuperAdmin(resource.data.get('organization_id', '')));
+      allow create: if isSuperAdmin(request.resource.data.get('organization_id', ''));
+      allow update, delete: if false;
+    }
+
+    match /notices/{noticeId} {
+      allow read: if isActiveHostelMember(resource.data.get('hostel_id', ''));
+      allow create: if isActiveAccount() &&
+        isHostelStaff(request.resource.data.get('hostel_id', ''), ['warden', 'super_admin']);
+      allow update: if isActiveAccount() &&
+        isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']);
+      allow delete: if false;
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isActiveAccount() &&
+        resource.data.get('user_id', '') == request.auth.uid;
+      allow create: if isActiveAccount() &&
+        (request.resource.data.get('user_id', '') == request.auth.uid ||
+         (hasMembership() &&
+          membershipData().get('status', '') == 'active' &&
+          request.resource.data.get('organization_id', '') == membershipData().get('organization_id', '')));
+      allow update: if isActiveAccount() &&
+        resource.data.get('user_id', '') == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['is_read']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Community, Marketplace, Lost & Found, Room Expenses, Emergency
+    // -------------------------------------------------------------------------
+    match /community_posts/{postId} {
+      allow read: if isActiveMember(resource.data.get('organization_id', ''));
+      allow create: if isActiveMember(request.resource.data.get('organization_id', '')) &&
+        request.resource.data.get('author_id', '') == request.auth.uid;
+      allow update: if isActiveMember(resource.data.get('organization_id', '')) &&
+        (resource.data.get('author_id', '') == request.auth.uid ||
+         isOrgStaff(resource.data.get('organization_id', ''), ['warden', 'super_admin']) ||
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['poll_counts', 'voted_user_ids']));
+      allow delete: if false;
+    }
+
+    match /marketplace_listings/{listingId} {
+      allow read: if isActiveMember(resource.data.get('organization_id', ''));
+      allow create: if isActiveMember(request.resource.data.get('organization_id', '')) &&
+        request.resource.data.get('seller_id', '') == request.auth.uid &&
+        validInlineImage('image_url');
+      allow update: if isActiveMember(resource.data.get('organization_id', '')) &&
+        validInlineImage('image_url') &&
+        (resource.data.get('seller_id', '') == request.auth.uid ||
+         isOrgStaff(resource.data.get('organization_id', ''), ['warden', 'super_admin']));
+      allow delete: if false;
+    }
+
+    match /lost_found_items/{itemId} {
+      allow read: if isActiveMember(resource.data.get('organization_id', ''));
+      allow create: if isActiveMember(request.resource.data.get('organization_id', '')) &&
+        request.resource.data.get('reporter_id', '') == request.auth.uid &&
+        validInlineImage('image_url');
+      allow update: if isActiveMember(resource.data.get('organization_id', '')) &&
+        validInlineImage('image_url') &&
+        (resource.data.get('reporter_id', '') == request.auth.uid ||
+         isOrgStaff(resource.data.get('organization_id', ''), ['warden', 'super_admin']));
+      allow delete: if false;
+    }
+
+    match /shared_expenses/{expenseId} {
+      allow read: if isActiveAccount() &&
+        hasMembership() &&
+        membershipData().get('room_id', '') == resource.data.get('room_id', '');
+      allow create: if isActiveAccount() &&
+        hasMembership() &&
+        membershipData().get('room_id', '') == request.resource.data.get('room_id', '') &&
+        request.resource.data.get('created_by', '') == request.auth.uid;
+      allow update: if isActiveAccount() &&
+        hasMembership() &&
+        membershipData().get('room_id', '') == resource.data.get('room_id', '');
+      allow delete: if false;
+    }
+
+    match /expense_settlements/{settlementId} {
+      allow read: if isActiveAccount() &&
+        hasMembership() &&
+        membershipData().get('room_id', '') == resource.data.get('room_id', '');
+      allow create: if isActiveAccount() &&
+        hasMembership() &&
+        membershipData().get('room_id', '') == request.resource.data.get('room_id', '') &&
+        request.resource.data.get('recorded_by', '') == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /emergency_contacts/{contactId} {
+      allow read: if isActiveHostelMember(resource.data.get('hostel_id', ''));
+      allow create, update: if isActiveAccount() &&
+        (isBootstrapAuthorized() ||
+         isHostelStaff(request.resource.data.get('hostel_id', ''), ['warden', 'super_admin']));
+      allow delete: if false;
+    }
+
+    match /emergency_alerts/{alertId} {
+      allow read: if isActiveAccount() &&
+        (resource.data.get('sender_id', '') == request.auth.uid ||
+         isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']));
+      allow create: if isActiveHostelMember(request.resource.data.get('hostel_id', '')) &&
+        request.resource.data.get('sender_id', '') == request.auth.uid;
+      allow update: if isActiveAccount() &&
+        isHostelStaff(resource.data.get('hostel_id', ''), ['warden', 'super_admin']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Append-Only Audit Events
+    // -------------------------------------------------------------------------
+    match /audit_events/{eventId} {
+      allow read: if isSuperAdmin(resource.data.get('organization_id', ''));
+      allow create: if isActiveAccount() &&
+        request.resource.data.get('actor_id', '') == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

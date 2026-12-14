@@ -1,0 +1,55 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Keys & Signing
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+key.properties
+
+# Flutter / Dart
+.dart_tool/
+.packages
+.pub-cache/
+.pub/
+build/
+**/android/.gradle/
+**/android/local.properties
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/Flutter/Flutter.framework
+**/ios/Flutter/Flutter.podspec
+
+# Firebase Secrets & Generated Local Configs (keep .example.* templates tracked)
+**/firebase_options.dart
+**/google-services.json
+**/GoogleService-Info.plist
+.firebaserc
+.firebase/
+**/firebase-messaging-sw.js
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+
+# Visual QA temporary outputs & excluded local workspace briefs
+qa_screenshots/
+tmp/
+ui-references/
+HostelMate-Master-Prompt.md
+.dist/
+.github/modernize/
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.swp

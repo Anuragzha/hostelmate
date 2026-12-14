@@ -1,0 +1,38 @@
+name: hostelmate_design_system
+description: Shared HostelMate UI design system, custom SVG icon registry, vector assets, and responsive shells.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.12.1
+
+dependencies:
+  barcode: ^2.2.9
+  flutter:
+    sdk: flutter
+  flutter_svg: ^2.2.4
+  qr: ^3.0.2
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: false
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Inter-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Inter-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Inter-Bold.ttf
+          weight: 700
+  assets:
+    - assets/icons/
+    - assets/logos/
+    - assets/illustrations/
+    - assets/catalog/

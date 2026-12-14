@@ -1,0 +1,59 @@
+name: HostelMate CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  flutter_checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.1'
+          channel: 'stable'
+      - name: Verify Firebase secret & config hygiene
+        run: |
+          if git ls-files | grep -qE '(^|/)(firebase_options\.dart|google-services\.json|GoogleService-Info\.plist|\.firebaserc|firebase-messaging-sw\.js|\.env)$'; then
+            echo "Untracked Firebase secret/config file is committed in git"
+            exit 1
+          fi
+          if git grep -nE 'AIza[0-9A-Za-z\-_]{35}' -- ':!*.example.*'; then
+            echo "Raw Google API key leaked in tracked files"
+            exit 1
+          fi
+      - name: Prepare credential-free Firebase template for CI
+        run: |
+          if [ ! -f apps/hostelmate_app/lib/firebase_options.dart ]; then
+            cp apps/hostelmate_app/lib/firebase_options.example.dart apps/hostelmate_app/lib/firebase_options.dart
+          fi
+      - name: Get dependencies
+        run: |
+          (cd packages/hostelmate_design_system && flutter pub get)
+          (cd apps/hostelmate_app && flutter pub get)
+      - name: Check formatting
+        run: |
+          dart format --output=none --set-exit-if-changed packages/hostelmate_design_system/lib apps/hostelmate_app/lib apps/hostelmate_app/test
+      - name: Analyze packages
+        run: |
+          (cd packages/hostelmate_design_system && flutter analyze --no-pub)
+          (cd apps/hostelmate_app && flutter analyze --no-pub)
+      - name: Run Flutter tests
+        run: (cd apps/hostelmate_app && flutter test --no-pub)
+      - name: Build Flutter Web (Release)
+        run: (cd apps/hostelmate_app && flutter build web --release --no-pub)
+
+  python_forecast_checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Python dependencies
+        run: pip install -r services/meal_forecast/requirements.txt
+      - name: Run Meal Forecast tests
+        run: python -m unittest discover -s services/meal_forecast -p "test_*.py" -v
